@@ -1,0 +1,8 @@
+La minuta debe contener, como mínimo:
+1. Fecha y hora de la reunión.
+2. Lugar o modalidad.
+3. Lista de asistentes con nombre y cargo.
+4. Temas tratados.
+5. Acuerdos adoptados, cada uno con un responsable y un plazo.
+6. Nombre y firma (o identificación) de quien redacta.
+Indica cuáles de estos puntos faltan.

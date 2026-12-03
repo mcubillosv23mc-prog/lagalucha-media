@@ -1,0 +1,3 @@
+- Toda minuta debe indicar el nivel de clasificación (por ejemplo: Reservado, Secreto) en el encabezado.
+- No debe incluir datos personales sensibles (RUT completo, direcciones particulares, datos de salud) salvo que sea indispensable.
+- No debe mencionar contraseñas, claves ni credenciales.

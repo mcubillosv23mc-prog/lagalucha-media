@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Revisor de minutas local</title>
+<!-- Solo se permite conectar a las fuentes del modelo/librerías. La minuta NUNCA se envía: se procesa en este navegador. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; worker-src 'self' blob: https://cdn.jsdelivr.net; connect-src 'self' blob: data: https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co https://raw.githubusercontent.com https://github.com">
+<style>
+:root{--bg:#f5f6f8;--fg:#1b1f24;--card:#fff;--b:#d0d5dd;--ac:#1f4e8c}
+@media(prefers-color-scheme:dark){:root{--bg:#14171c;--fg:#e6e8eb;--card:#1c2027;--b:#343a46;--ac:#6ea8ff}}
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+header{padding:12px 16px;background:var(--ac);color:#fff;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#net{font-weight:600}
+main{display:grid;grid-template-columns:320px 1fr;gap:12px;padding:12px;max-width:1300px;margin:auto}
+@media(max-width:800px){main{grid-template-columns:1fr}}
+section{background:var(--card);border:1px solid var(--b);border-radius:8px;padding:12px}
+h2{margin:0 0 8px;font-size:16px}
+button,select,input,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--b);border-radius:6px;padding:6px 10px}
+button{cursor:pointer;background:var(--ac);color:#fff;border:0}button.sec{background:none;color:var(--fg);border:1px solid var(--b)}
+button:disabled{opacity:.5;cursor:default}
+textarea,input[type=text]{width:100%}textarea{min-height:90px}
+.norma{display:flex;gap:6px;align-items:center;padding:4px 0;border-bottom:1px solid var(--b)}
+.norma span{flex:1;overflow:hidden;text-overflow:ellipsis}.norma button{padding:2px 8px}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;align-items:center}
+#out{white-space:pre-wrap;font-family:Consolas,monospace;font-size:13px;max-height:55vh;overflow:auto;border:1px solid var(--b);padding:8px;border-radius:6px}
+progress{width:100%}small{opacity:.75}
+dialog{border:1px solid var(--b);border-radius:8px;width:min(650px,95vw);background:var(--card);color:var(--fg)}
+</style></head><body>
+<header><b>Revisor de minutas — procesamiento 100% local</b><span id="net"></span></header>
+<main>
+<section>
+  <h2>Normas / reglas</h2>
+  <div id="normas"></div>
+  <div class="row"><button id="nueva">+ Nueva norma</button>
+  <button class="sec" id="exp">Exportar</button>
+  <button class="sec" id="imp">Importar</button><input type="file" id="impf" accept=".json" hidden></div>
+  <small>Se guardan solo en este navegador. Exporta un respaldo de vez en cuando.</small>
+</section>
+<section>
+  <h2>1. Modelo de IA (se descarga una vez y queda en el navegador)</h2>
+  <div class="row"><select id="modelo">
+    <option value="Qwen2.5-1.5B-Instruct-q4f16_1-MLC">Rápido y liviano (1.5B, ~1 GB)</option>
+    <option value="Qwen2.5-3B-Instruct-q4f16_1-MLC" selected>Equilibrado (3B, ~2 GB)</option>
+    <option value="Qwen2.5-7B-Instruct-q4f16_1-MLC">Más preciso (7B, ~5 GB, necesita buena GPU)</option>
+  </select><button id="cargar">Cargar modelo</button></div>
+  <progress id="prog" value="0" max="1" hidden></progress><div id="estado"><small>Modelo no cargado.</small></div>
+
+  <h2 style="margin-top:14px">2. Minuta</h2>
+  <div class="row"><input type="file" id="arch" accept=".docx,.pdf,.txt,.md"></div>
+  <textarea id="pegar" placeholder="…o pega aquí el texto de la minuta"></textarea>
+  <h2 style="margin-top:10px">3. Instrucciones adicionales (prompt)</h2>
+  <textarea id="extra" placeholder="Ej: sé estricto con plazos y responsables; ignora errores de ortografía"></textarea>
+  <div class="row"><button id="rev" disabled>REVISAR MINUTA</button><button class="sec" id="stop" disabled>Cancelar</button>
+  <button class="sec" id="dl" disabled>Descargar informe</button><button class="sec" id="limpiar">Borrar minuta e informe</button></div>
+  <div id="out"></div>
+</section></main>
+
+<dialog id="dlg"><h2>Norma</h2>
+<input type="text" id="dn" placeholder="Nombre de la norma"><br><br>
+<textarea id="dt" style="min-height:240px" placeholder="Escribe o pega las reglas que se deben verificar"></textarea>
+<div class="row"><button id="dok">Guardar</button><button class="sec" id="dno">Cancelar</button></div></dialog>
+
+<script type="module">
+const $=id=>document.getElementById(id);
+const SISTEMA=`Eres un revisor de minutas. Verificas si una minuta cumple UNA norma específica.
+Reglas estrictas:
+- Basa tu análisis SOLO en la minuta y la norma entregadas. No inventes.
+- Cita textualmente (entre comillas) el fragmento de la minuta que respalda cada hallazgo.
+- Si la minuta no contiene lo que la norma exige, indícalo como incumplimiento.
+- Responde en español, breve y concreto.
+Formato obligatorio:
+VEREDICTO: CUMPLE | NO CUMPLE | NO APLICA | PARCIAL
+HALLAZGOS:
+- (hallazgos con cita)
+RECOMENDACIÓN:
+- (cómo corregir)`;
+const EJEMPLOS=[
+ {n:"Estructura de la minuta",t:"La minuta debe contener: 1) fecha y hora; 2) lugar o modalidad; 3) asistentes con nombre y cargo; 4) temas tratados; 5) acuerdos con responsable y plazo; 6) nombre de quien redacta. Indica qué puntos faltan."},
+ {n:"Confidencialidad",t:"- Debe indicar el nivel de clasificación en el encabezado.\n- No debe incluir datos personales sensibles (RUT completo, direcciones particulares, datos de salud) salvo que sea indispensable.\n- No debe contener contraseñas ni credenciales."}];
+let normas; try{normas=JSON.parse(localStorage.getItem("normas")||"null")}catch{} normas=normas||EJEMPLOS;
+const guardar=()=>{try{localStorage.setItem("normas",JSON.stringify(normas))}catch{}};
+let sel=new Set(normas.map((_,i)=>i)),edit=-1,engine=null,cancel=false,informe="",nombreArch="minuta";
+
+function pintar(){
+  $("normas").innerHTML="";
+  normas.forEach((x,i)=>{const d=document.createElement("div");d.className="norma";
+    const c=document.createElement("input");c.type="checkbox";c.checked=sel.has(i);c.onchange=()=>c.checked?sel.add(i):sel.delete(i);
+    const s=document.createElement("span");s.textContent=x.n;
+    const e=document.createElement("button");e.textContent="Editar";e.onclick=()=>abrir(i);
+    const b=document.createElement("button");b.textContent="✕";b.onclick=()=>{if(confirm("¿Eliminar «"+x.n+"»?")){normas.splice(i,1);sel=new Set(normas.map((_,k)=>k));guardar();pintar()}};
+    d.append(c,s,e,b);$("normas").append(d)});
+}
+function abrir(i){edit=i;$("dn").value=i>=0?normas[i].n:"";$("dt").value=i>=0?normas[i].t:"";$("dlg").showModal()}
+$("nueva").onclick=()=>abrir(-1);$("dno").onclick=()=>$("dlg").close();
+$("dok").onclick=()=>{const n=$("dn").value.trim(),t=$("dt").value.trim();if(!n||!t)return;
+  if(edit>=0)normas[edit]={n,t};else{normas.push({n,t});sel.add(normas.length-1)}guardar();pintar();$("dlg").close()};
+$("exp").onclick=()=>baja("normas.json",JSON.stringify(normas,null,2),"application/json");
+$("imp").onclick=()=>$("impf").click();
+$("impf").onchange=async e=>{try{const j=JSON.parse(await e.target.files[0].text());
+  if(Array.isArray(j)&&j.every(x=>x.n&&x.t)){normas=normas.concat(j);sel=new Set(normas.map((_,i)=>i));guardar();pintar()}else alert("Archivo inválido")}catch{alert("Archivo inválido")}};
+function baja(nombre,txt,tipo){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([txt],{type:tipo||"text/markdown"}));a.download=nombre;a.click()}
+
+function red(){$("net").textContent=navigator.onLine?"🌐 Con red (desconéctala tras cargar el modelo)":"✔ Sin red: nada puede salir"}
+addEventListener("online",red);addEventListener("offline",red);red();
+
+$("cargar").onclick=async()=>{
+  if(!navigator.gpu){$("estado").textContent="Este navegador/PC no tiene WebGPU. Usa Edge o Chrome actualizado (o pide habilitarlo a TI).";return}
+  $("cargar").disabled=true;$("prog").hidden=false;
+  try{
+    const webllm=await import("https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.79/+esm");
+    engine=await webllm.CreateMLCEngine($("modelo").value,{initProgressCallback:p=>{$("prog").value=p.progress;$("estado").textContent=p.text}});
+    $("estado").textContent="Modelo listo. Ya puedes desconectar la red.";$("rev").disabled=false;
+  }catch(e){$("estado").textContent="Error al cargar el modelo: "+e.message;$("cargar").disabled=false}
+};
+
+async function leer(f){
+  const ext=f.name.split(".").pop().toLowerCase();nombreArch=f.name.replace(/\.[^.]+$/,"");
+  if(ext=="txt"||ext=="md")return f.text();
+  if(ext=="docx"){await carga("https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js");
+    return (await mammoth.extractRawText({arrayBuffer:await f.arrayBuffer()})).value}
+  if(ext=="pdf"){await carga("https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js");
+    pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+    const p=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;let t="";
+    for(let i=1;i<=p.numPages;i++){t+=(await(await p.getPage(i)).getTextContent()).items.map(x=>x.str).join(" ")+"\n"}return t}
+  throw new Error("Formato no soportado");
+}
+const carga=src=>new Promise((ok,ko)=>{if(document.querySelector(`script[src="${src}"]`))return ok();
+  const s=document.createElement("script");s.src=src;s.onload=ok;s.onerror=()=>ko(new Error("No se pudo cargar "+src));document.head.append(s)});
+$("arch").onchange=async e=>{try{$("pegar").value=await leer(e.target.files[0])}catch(x){alert(x.message)}};
+
+function trozos(t,max=3500){const r=[];let a="";for(const l of t.split("\n")){if(a.length+l.length>max&&a){r.push(a);a=""}a+=l+"\n"}if(a.trim())r.push(a);return r.length?r:[t]}
+const PESO={"NO CUMPLE":4,"PARCIAL":3,"REVISAR":2,"CUMPLE":1,"NO APLICA":0};
+const veredicto=s=>{const m=s.toUpperCase().match(/VEREDICTO:\s*\**\s*(NO CUMPLE|CUMPLE|NO APLICA|PARCIAL)/);return m?m[1]:"REVISAR"};
+
+$("rev").onclick=async()=>{
+  const txt=$("pegar").value;const ids=[...sel].sort();
+  if(!txt.trim()||!ids.length){alert("Falta la minuta o seleccionar normas");return}
+  cancel=false;$("rev").disabled=false;$("rev").disabled=true;$("stop").disabled=false;$("out").textContent="";
+  const tz=trozos(txt),total=ids.length*tz.length;let n=0;const res=[];
+  try{
+    for(const i of ids){const salidas=[];
+      for(let k=0;k<tz.length;k++){
+        if(cancel)throw new Error("Cancelado");
+        $("estado").textContent=`[${++n}/${total}] «${normas[i].n}» (parte ${k+1}/${tz.length})…`;
+        let p=`NORMA A VERIFICAR (${normas[i].n}):\n${normas[i].t}\n\n`;
+        if($("extra").value.trim())p+=`INSTRUCCIONES ADICIONALES DEL USUARIO:\n${$("extra").value}\n\n`;
+        p+=`MINUTA (parte ${k+1} de ${tz.length}):\n"""\n${tz[k]}\n"""`;
+        const r=await engine.chat.completions.create({temperature:0,messages:[{role:"system",content:SISTEMA},{role:"user",content:p}]});
+        salidas.push(r.choices[0].message.content.trim());
+        $("out").textContent="Procesando… "+n+"/"+total}
+      const v=salidas.map(veredicto).sort((a,b)=>PESO[b]-PESO[a])[0];
+      res.push([normas[i].n,v,salidas.map((s,j)=>salidas.length>1?`(parte ${j+1})\n${s}`:s).join("\n\n")])}
+    const f=new Date().toLocaleString("es-CL",{timeZone:"America/Santiago"});
+    informe=`# Informe de revisión de minuta\nFecha: ${f}\n\n## Resumen\n`+res.map(r=>`- ${r[0]}: ${r[1]}`).join("\n")+"\n\n## Detalle\n\n"+res.map(r=>`### ${r[0]} — ${r[1]}\n${r[2]}\n`).join("\n")+"\n> Revisión asistida por IA local. Debe ser validada por una persona.";
+    $("out").textContent=informe;$("dl").disabled=false;$("estado").textContent="Revisión terminada.";
+  }catch(e){$("estado").textContent=e.message}
+  $("rev").disabled=false;$("stop").disabled=true;
+};
+$("stop").onclick=()=>cancel=true;
+$("dl").onclick=()=>baja("informe_"+nombreArch+".md",informe);
+$("limpiar").onclick=()=>{$("pegar").value="";$("out").textContent="";informe="";$("arch").value="";$("dl").disabled=true};
+pintar();
+</script></body></html>
